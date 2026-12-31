@@ -4,10 +4,8 @@ import re
 import subprocess
 import sys
 import tokenize
-import tomllib
 from collections.abc import Iterator
 from pathlib import Path
-from typing import TypeGuard
 
 CONTAINERS = {
     "list",
@@ -37,28 +35,24 @@ CONTAINERS = {
 }
 
 
-def is_array(value: object) -> TypeGuard[list[object]]:
-    return isinstance(value, list)
-
-
 def sources() -> Iterator[Path]:
-    with Path("pyproject.toml").open("rb") as stream:
-        include: object = tomllib.load(stream)["tool"]["pyright"]["include"]
-    if not is_array(include) or not include:
-        raise ValueError("Expected nonempty Pyright include list")
-    roots: list[str] = []
-    for root in include:
-        if not isinstance(root, str) or not root:
-            raise ValueError("Expected a Pyright include path")
-        roots.append(root)
     names = subprocess.check_output(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots]
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ":!experiments/",
+        ]
     )
     for name in names.decode().split("\0"):
         path = Path(name)
         if not path.is_file():
             continue
-        if path.suffix in {".py", ".pyi", ".pyw"}:
+        if path.suffix.lower() in {".py", ".pyi", ".pyw"}:
             yield path
         else:
             with path.open("rb") as stream:
@@ -289,7 +283,14 @@ def main() -> int:
             print(f"{path}:{line}: {message}", flush=True)
             failed = True
     result = subprocess.run(
-        ["pyright", "--pythonpath", sys.executable, "--warnings", "--stats", *paths]
+        [
+            "pyright",
+            "--pythonpath",
+            sys.executable,
+            "--warnings",
+            "--stats",
+            *(f"./{p}" for p in paths),
+        ]
     )
     return result.returncode or int(failed)
 
