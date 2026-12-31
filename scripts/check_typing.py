@@ -176,9 +176,12 @@ def policy(source: str) -> Iterator[tuple[int, str]]:
                     yield arg.lineno, f"missing type for {arg.arg}"
             if node.returns is None:
                 yield node.lineno, "missing return type"
-        elif isinstance(node, ast.Name | ast.Attribute) and isinstance(node.ctx, ast.Load):
-            if name(node) in {"Any", "cast", "no_type_check", "no_type_check_decorator"}:
-                findings.add((node.lineno, "explicit Any" if name(node) == "Any" else name(node)))
+        elif (
+            isinstance(node, ast.Name | ast.Attribute)
+            and isinstance(node.ctx, ast.Load)
+            and name(node) in {"Any", "cast", "no_type_check", "no_type_check_decorator"}
+        ):
+            findings.add((node.lineno, "explicit Any" if name(node) == "Any" else name(node)))
     yield from sorted(findings)
 
 
