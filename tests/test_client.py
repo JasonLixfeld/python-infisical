@@ -16,15 +16,15 @@ from python_infisical.client import (
 
 
 class TestInfisicalConfig:
-    def test_from_env_returns_none_when_not_configured(self):
+    def test_from_env_returns_none_when_not_configured(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             assert InfisicalConfig.from_env() is None
 
-    def test_from_env_returns_none_when_partial(self):
+    def test_from_env_returns_none_when_partial(self) -> None:
         with patch.dict(os.environ, {"INFISICAL_CLIENT_ID": "id"}, clear=True):
             assert InfisicalConfig.from_env() is None
 
-    def test_from_env_returns_config_when_fully_set(self):
+    def test_from_env_returns_config_when_fully_set(self) -> None:
         env = {
             "INFISICAL_CLIENT_ID": "cid",
             "INFISICAL_CLIENT_SECRET": "csec",
@@ -41,7 +41,7 @@ class TestInfisicalConfig:
             assert config.project_id == "proj"
             assert config.environment == "staging"
 
-    def test_from_env_uses_defaults(self):
+    def test_from_env_uses_defaults(self) -> None:
         env = {
             "INFISICAL_CLIENT_ID": "cid",
             "INFISICAL_CLIENT_SECRET": "csec",
@@ -52,7 +52,7 @@ class TestInfisicalConfig:
             assert config.host == "http://localhost:8080"
             assert config.environment == "prod"
 
-    def test_is_configured_true(self):
+    def test_is_configured_true(self) -> None:
         config = InfisicalConfig(
             host="http://localhost",
             client_id="cid",
@@ -61,7 +61,7 @@ class TestInfisicalConfig:
         )
         assert config.is_configured() is True
 
-    def test_is_configured_false_missing_project(self):
+    def test_is_configured_false_missing_project(self) -> None:
         config = InfisicalConfig(
             host="http://localhost",
             client_id="cid",
@@ -72,7 +72,7 @@ class TestInfisicalConfig:
 
 
 class TestFetchSecrets:
-    def test_raises_when_sdk_not_installed(self):
+    def test_raises_when_sdk_not_installed(self) -> None:
         config = InfisicalConfig(
             host="http://localhost",
             client_id="cid",
@@ -85,12 +85,12 @@ class TestFetchSecrets:
         ):
             fetch_secrets(config, required=["FOO"])
 
-    def test_fetches_required_and_optional(self):
+    def test_fetches_required_and_optional(self) -> None:
         mock_sdk_class = MagicMock()
         mock_client = MagicMock()
         mock_sdk_class.return_value = mock_client
 
-        def make_secret(value):
+        def make_secret(value: str) -> MagicMock:
             s = MagicMock()
             s.secretValue = value
             return s
@@ -115,7 +115,7 @@ class TestFetchSecrets:
 
         assert result == {"TOKEN": "token_value", "OPT": "optional_value"}
 
-    def test_raises_on_missing_required(self):
+    def test_raises_on_missing_required(self) -> None:
         mock_sdk_class = MagicMock()
         mock_client = MagicMock()
         mock_sdk_class.return_value = mock_client
@@ -137,7 +137,7 @@ class TestFetchSecrets:
         ):
             fetch_secrets(config, required=["REQUIRED_SECRET"])
 
-    def test_optional_missing_does_not_raise(self):
+    def test_optional_missing_does_not_raise(self) -> None:
         mock_sdk_class = MagicMock()
         mock_client = MagicMock()
         mock_sdk_class.return_value = mock_client
@@ -159,7 +159,7 @@ class TestFetchSecrets:
 
 
 class TestLoadSecretsIntoEnv:
-    def test_injects_into_environ(self):
+    def test_injects_into_environ(self) -> None:
         mock_sdk_class = MagicMock()
         mock_client = MagicMock()
         mock_sdk_class.return_value = mock_client

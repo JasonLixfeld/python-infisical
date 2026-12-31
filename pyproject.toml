@@ -26,3 +26,9 @@ select = ["E", "F", "I", "N", "W", "UP", "B", "SIM", "RUF"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.pyright]
+include = ["."]
+extraPaths = ["src"]
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
