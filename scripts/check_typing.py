@@ -4,8 +4,10 @@ import re
 import subprocess
 import sys
 import tokenize
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
+from typing import TypeGuard
 
 CONTAINERS = {
     "list",
@@ -35,9 +37,22 @@ CONTAINERS = {
 }
 
 
+def is_array(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
 def sources() -> Iterator[Path]:
+    with Path("pyproject.toml").open("rb") as stream:
+        include: object = tomllib.load(stream)["tool"]["pyright"]["include"]
+    if not is_array(include) or not include:
+        raise ValueError("Expected nonempty Pyright include list")
+    roots: list[str] = []
+    for root in include:
+        if not isinstance(root, str) or not root:
+            raise ValueError("Expected a Pyright include path")
+        roots.append(root)
     names = subprocess.check_output(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots]
     )
     for name in names.decode().split("\0"):
         path = Path(name)
@@ -51,40 +66,89 @@ def sources() -> Iterator[Path]:
                     yield path
 
 
-def policy(source: str) -> Iterator[tuple[int, str]]:
+def module_name(path: Path) -> str:
+    return (
+        path.with_suffix("")
+        .as_posix()
+        .removeprefix("src/")
+        .replace("/", ".")
+        .removesuffix(".__init__")
+    )
+
+
+class Aliases:
+    def __init__(self, trees: dict[Path, ast.Module]) -> None:
+        self.bindings: dict[str, str] = {}
+        for path, tree in trees.items():
+            module = module_name(path)
+            package = module if path.stem == "__init__" else module.rpartition(".")[0]
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for item in node.names:
+                        local = item.asname or item.name.split(".")[0]
+                        self.bindings[f"{module}.{local}"] = item.name if item.asname else local
+                elif isinstance(node, ast.ImportFrom):
+                    prefix = node.module or ""
+                    if node.level:
+                        parents = package.split(".")[: len(package.split(".")) + 1 - node.level]
+                        prefix = ".".join([*parents, prefix]).rstrip(".")
+                    for item in node.names:
+                        self.bindings[f"{module}.{item.asname or item.name}"] = (
+                            f"{prefix}.{item.name}"
+                        )
+                elif isinstance(node, ast.Assign | ast.AnnAssign) and isinstance(
+                    node.value, ast.Name | ast.Attribute
+                ):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            self.bindings[f"{module}.{target.id}"] = self.resolve(
+                                module, node.value
+                            )
+
+    def resolve(self, module: str, expr: ast.expr) -> str:
+        if isinstance(expr, ast.Name):
+            key = f"{module}.{expr.id}"
+        elif isinstance(expr, ast.Attribute):
+            key = f"{self.resolve(module, expr.value)}.{expr.attr}"
+        else:
+            return ""
+        seen: set[str] = set()
+        while key in self.bindings and key not in seen:
+            seen.add(key)
+            key = self.bindings[key]
+        return key
+
+
+def policy(
+    path: Path, source: str, tree: ast.Module, aliases: Aliases
+) -> Iterator[tuple[int, str]]:
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
         if token.type == tokenize.COMMENT and re.search(
             r"#\s*(?:type\s*:\s*ignore|(?:based)?pyright\s*:|mypy\s*:)", token.string, re.I
         ):
             yield token.start[0], "type suppression"
 
-    tree = ast.parse(source, type_comments=True)
-    aliases: dict[str, str] = {}
-    methods: set[ast.stmt] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            methods.update(node.body)
-        elif isinstance(node, ast.Import | ast.ImportFrom):
-            for alias in node.names:
-                if alias.asname:
-                    aliases[alias.asname] = alias.name
+    module = module_name(path)
+    methods = {stmt for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef) for stmt in cls.body}
 
     def name(expr: ast.expr) -> str:
-        if isinstance(expr, ast.Name):
-            return aliases.get(expr.id, expr.id)
-        if isinstance(expr, ast.Attribute):
-            module = name(expr.value)
-            if module == "collections" and expr.attr == "abc":
-                return "collections.abc"
-            if module in {
-                "typing",
-                "typing_extensions",
-                "builtins",
-                "collections",
-                "collections.abc",
-            }:
-                return expr.attr
-        return ""
+        key = aliases.resolve(module, expr)
+        if key == "_typeshed.Incomplete":
+            return "Any"
+        owner, _, member = key.rpartition(".")
+        if member in {"Any", "cast"} and owner not in {"typing", "typing_extensions"}:
+            return ""
+        if member.lower() in CONTAINERS and owner not in {
+            "typing",
+            "typing_extensions",
+            "collections",
+            "collections.abc",
+            "builtins",
+            module,
+        }:
+            return ""
+        return member
 
     def annotation(expr: ast.expr) -> Iterator[str]:
         if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
@@ -160,6 +224,16 @@ def policy(source: str) -> Iterator[tuple[int, str]]:
                     if isinstance(field, ast.Tuple | ast.List):
                         yield from field.elts[1:2]
 
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+
+    def declared_type(node: ast.Return | ast.AnnAssign) -> ast.expr | None:
+        if isinstance(node, ast.AnnAssign):
+            return node.annotation
+        parent = parents[node]
+        while not isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef):
+            parent = parents[parent]
+        return parent.returns
+
     findings: set[tuple[int, str]] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.stmt | ast.expr | ast.arg):
@@ -176,6 +250,17 @@ def policy(source: str) -> Iterator[tuple[int, str]]:
                     yield arg.lineno, f"missing type for {arg.arg}"
             if node.returns is None:
                 yield node.lineno, "missing return type"
+        elif isinstance(node, ast.Return | ast.AnnAssign) and isinstance(node.value, ast.Call):
+            declared = declared_type(node)
+            if declared is not None and name(declared) == "object":
+                continue
+            call = node.value
+            if aliases.resolve(module, call.func) in {"json.load", "json.loads"} or (
+                isinstance(call.func, ast.Name)
+                and call.func.id == "getattr"
+                and len(call.args) == 2
+            ):
+                yield node.lineno, "unvalidated value"
         elif (
             isinstance(node, ast.Name | ast.Attribute)
             and isinstance(node.ctx, ast.Load)
@@ -189,12 +274,20 @@ def main() -> int:
     paths = sorted(sources())
     if not paths:
         raise RuntimeError("No Python files found")
-    failed = False
+    files: dict[Path, str] = {}
     for path in paths:
         with tokenize.open(path) as stream:
-            for line, message in policy(stream.read()):
-                print(f"{path}:{line}: {message}", flush=True)
-                failed = True
+            files[path] = stream.read()
+    trees = {
+        path: ast.parse(source, filename=str(path), type_comments=True)
+        for path, source in files.items()
+    }
+    aliases = Aliases(trees)
+    failed = False
+    for path, source in files.items():
+        for line, message in policy(path, source, trees[path], aliases):
+            print(f"{path}:{line}: {message}", flush=True)
+            failed = True
     result = subprocess.run(
         ["pyright", "--pythonpath", sys.executable, "--warnings", "--stats", *paths]
     )

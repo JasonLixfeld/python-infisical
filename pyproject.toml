@@ -28,7 +28,7 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.pyright]
-include = ["."]
+include = ["src", "tests", "scripts/check_typing.py", "typings"]
 extraPaths = ["src"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"

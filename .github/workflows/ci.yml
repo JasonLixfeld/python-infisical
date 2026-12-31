@@ -21,18 +21,38 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v7
       - run: uv tool install ruff
       - run: ruff check .
       - run: ruff format --check --exclude '*.md' .
       - name: Check Python types
+        shell: bash
+        env:
+          TYPING_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          [[ "$TYPING_BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          trusted=$(mktemp -d)
+          git show "$TYPING_BASE:scripts/check_typing.py" > "$trusted/check_typing.py"
+          git show "$TYPING_BASE:pyproject.toml" > "$trusted/pyproject.toml"
           npm install --prefix "$RUNNER_TEMP/typing" --registry=https://registry.npmjs.org \
             --no-save --no-package-lock --omit=optional --ignore-scripts --no-audit --no-fund pyright@1.1.409
-          uv venv --python 3.11
-          uv pip install -e . pytest
-          PATH="$RUNNER_TEMP/typing/node_modules/.bin:$PATH" .venv/bin/python scripts/check_typing.py
-      - run: .venv/bin/python -m pytest -q
+          uv --no-config venv --python 3.11
+          uv --no-config pip install -r "$trusted/pyproject.toml" pytest
+          export PATH="$RUNNER_TEMP/typing/node_modules/.bin:$PATH"
+          python="$PWD/.venv/bin/python"
+          snapshot="$trusted/candidate"
+          git init -q "$snapshot"
+          git ls-files -z -- ':!pyproject.toml' ':!pyrightconfig.json' |
+            git checkout-index -z --stdin --prefix="$snapshot/"
+          cp "$trusted/pyproject.toml" "$snapshot/"
+          git -C "$snapshot" add -f .
+          (cd "$snapshot" && "$python" -I "$trusted/check_typing.py")
+          uv --no-config pip install -e . pytest
+          "$python" -I scripts/check_typing.py
+      - run: .venv/bin/python -I -m pytest -q
 
   uv-checks:
     runs-on: ubuntu-latest
