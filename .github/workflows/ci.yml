@@ -25,6 +25,13 @@ jobs:
       - run: uv tool install ruff
       - run: ruff check .
       - run: ruff format --check --exclude '*.md' .
+      - name: Check Python types
+        run: |
+          npm install --prefix "$RUNNER_TEMP/typing" --registry=https://registry.npmjs.org \
+            --no-save --no-package-lock --omit=optional --ignore-scripts --no-audit --no-fund pyright@1.1.409
+          uv venv --python 3.11
+          uv pip install -e . pytest
+          PATH="$RUNNER_TEMP/typing/node_modules/.bin:$PATH" .venv/bin/python scripts/check_typing.py
 
   uv-checks:
     runs-on: ubuntu-latest
