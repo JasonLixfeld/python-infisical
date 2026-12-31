@@ -4,8 +4,10 @@ import re
 import subprocess
 import sys
 import tokenize
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
+from typing import TypeGuard
 
 CONTAINERS = {
     "list",
@@ -35,20 +37,22 @@ CONTAINERS = {
 }
 
 
+def is_array(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
 def sources() -> Iterator[Path]:
+    with Path("pyproject.toml").open("rb") as stream:
+        include: object = tomllib.load(stream)["tool"]["pyright"]["include"]
+    if not is_array(include) or not include:
+        raise ValueError("Expected nonempty Pyright include list")
+    roots: list[str] = []
+    for root in include:
+        if not isinstance(root, str) or not root:
+            raise ValueError("Expected a Pyright include path")
+        roots.append(root)
     names = subprocess.check_output(
-        [
-            "git",
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--",
-            "src",
-            "scripts/check_typing.py",
-            "typings",
-        ]
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots]
     )
     for name in names.decode().split("\0"):
         path = Path(name)
@@ -135,6 +139,15 @@ def policy(
         owner, _, member = key.rpartition(".")
         if member in {"Any", "cast"} and owner not in {"typing", "typing_extensions"}:
             return ""
+        if member.lower() in CONTAINERS and owner not in {
+            "typing",
+            "typing_extensions",
+            "collections",
+            "collections.abc",
+            "builtins",
+            module,
+        }:
+            return ""
         return member
 
     def annotation(expr: ast.expr) -> Iterator[str]:
@@ -211,6 +224,16 @@ def policy(
                     if isinstance(field, ast.Tuple | ast.List):
                         yield from field.elts[1:2]
 
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+
+    def declared_type(node: ast.Return | ast.AnnAssign) -> ast.expr | None:
+        if isinstance(node, ast.AnnAssign):
+            return node.annotation
+        parent = parents[node]
+        while not isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef):
+            parent = parents[parent]
+        return parent.returns
+
     findings: set[tuple[int, str]] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.stmt | ast.expr | ast.arg):
@@ -228,7 +251,8 @@ def policy(
             if node.returns is None:
                 yield node.lineno, "missing return type"
         elif isinstance(node, ast.Return | ast.AnnAssign) and isinstance(node.value, ast.Call):
-            if isinstance(node, ast.AnnAssign) and name(node.annotation) == "object":
+            declared = declared_type(node)
+            if declared is not None and name(declared) == "object":
                 continue
             call = node.value
             if aliases.resolve(module, call.func) in {"json.load", "json.loads"} or (
