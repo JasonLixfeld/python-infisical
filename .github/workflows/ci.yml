@@ -32,6 +32,7 @@ jobs:
           uv venv --python 3.11
           uv pip install -e . pytest
           PATH="$RUNNER_TEMP/typing/node_modules/.bin:$PATH" .venv/bin/python scripts/check_typing.py
+      - run: .venv/bin/python -m pytest -q
 
   uv-checks:
     runs-on: ubuntu-latest
